@@ -16,6 +16,7 @@ import itertools
 import logging
 import math
 import random
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from torch.utils.data import Dataset
 
 from googlehydrology.datasetzoo import get_dataset
 from googlehydrology.datasetzoo.multimet import MultimetDataLoader
+from googlehydrology.datautils.scaler import LEGACY_SCALER_FILE_NAME, SCALER_FILE_NAME
 from googlehydrology.datautils.utils import load_basin_file
 from googlehydrology.evaluation import get_tester
 from googlehydrology.evaluation.tester import BaseTester
@@ -190,7 +192,17 @@ class BaseTrainer(object):
         If called in a ``continue_training`` context, this model will also restore the model and optimizer state.
         """
         # Initialize dataset before the model is loaded.
-        ds = self._get_dataset(compute_scaler=(not self.cfg.is_finetuning))
+        if self.cfg.is_continue_training and not self.cfg.is_finetuning:
+            # Keep normalization consistent with the restored weights and optimizer.
+            scaler_path = self.cfg.base_run_dir / SCALER_FILE_NAME
+            if scaler_path.is_dir():
+                shutil.copytree(scaler_path, self.cfg.run_dir / scaler_path.name)
+            else:
+                scaler_path = self.cfg.base_run_dir / LEGACY_SCALER_FILE_NAME
+                shutil.copy2(scaler_path, self.cfg.run_dir / scaler_path.name)
+        ds = self._get_dataset(
+            compute_scaler=not (self.cfg.is_finetuning or self.cfg.is_continue_training)
+        )
         if len(ds) == 0:
             raise ValueError('Dataset contains no samples.')
         self.loader = self._get_data_loader(ds=ds)
@@ -220,7 +232,8 @@ class BaseTrainer(object):
             self._freeze_model_parts()
 
         self.optimizer = self._get_optimizer()
-        self.scaler = GradScaler(enabled=self.device.type == 'cuda')
+        self._cuda_amp = self.device.type == 'cuda' and self.cfg.cuda_mixed_precision
+        self.scaler = GradScaler(enabled=self._cuda_amp)
         self.loss_obj = self._get_loss_obj().to(self.device)
 
         # Add possible regularization terms to the loss function.
@@ -310,6 +323,9 @@ class BaseTrainer(object):
         ``validate_every`` epochs. Model and optimizer state are saved after every ``save_weights_every`` epochs.
         """
         lr_scheduler, lr_step = self._create_lr_scheduler()
+        best_nse = -math.inf
+        best_epoch = None
+        patience = self.cfg.early_stopping_patience
 
         for epoch in range(self._epoch + 1, self._epoch + self.cfg.epochs + 1):
             LOGGER.info(f'learning rate is {lr_scheduler.get_last_lr()}')
@@ -350,6 +366,21 @@ class BaseTrainer(object):
                         if k != 'avg_total_loss'
                     )
                     LOGGER.info(print_msg)
+
+                nse = valid_metrics.get('NSE', math.nan)
+                if math.isfinite(nse) and nse > best_nse:
+                    best_nse, best_epoch = nse, epoch
+                if (
+                    patience > 0
+                    and epoch >= self.cfg.early_stopping_min_epochs
+                    and best_epoch is not None
+                    and epoch - best_epoch >= patience
+                ):
+                    LOGGER.info(
+                        'Early stopping at epoch %d. Best median validation NSE %.5f at epoch %d.',
+                        epoch, best_nse, best_epoch,
+                    )
+                    break
 
             self.experiment_logger.log_step(
                 learning_rate=lr_scheduler.get_last_lr()[-1]
@@ -445,7 +476,7 @@ class BaseTrainer(object):
                     data[key] = data[key].to(self.device)
 
             with autocast(
-                self.device.type, enabled=(self.device.type == 'cuda')
+                self.device.type, enabled=self._cuda_amp
             ):
                 # apply possible pre-processing to the batch before the forward pass
                 data = self.model.pre_model_hook(data, is_train=True)

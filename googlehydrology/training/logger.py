@@ -16,7 +16,7 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 
-import matplotlib as mpl
+from matplotlib.figure import Figure
 import numpy as np
 from torch.utils.tensorboard import SummaryWriter
 
@@ -99,7 +99,7 @@ class Logger(object):
 
     def log_figures(
         self,
-        figures: list[mpl.figure.Figure],
+        figures: list[Figure],
         freq: str,
         preamble: str = '',
         period: str = 'validation',
@@ -109,7 +109,7 @@ class Logger(object):
 
         Parameters
         ----------
-        figures : list[mpl.figure.Figure]
+        figures : list[Figure]
             List of figures to save.
         freq : str
             Prediction frequency of the figures.
@@ -298,6 +298,9 @@ class Logger(object):
                             medians,
                             self.epoch,
                         )
+                        log_basin_metric_distribution(
+                            self.writer, self.tag, k, v, self.epoch
+                        )
 
         # clear buffer
         self._metrics = defaultdict(list)
@@ -305,11 +308,21 @@ class Logger(object):
         return value
 
 
+def log_basin_metric_distribution(writer, period, metric, values, epoch):
+    """Record one finite metric value per basin at the supplied epoch."""
+    values = np.asarray(values, dtype=np.float64)
+    finite = values[np.isfinite(values)]
+    tag = f'{period}/basin_metrics/{metric.lower()}'
+    writer.add_scalar(f'{tag}_count', finite.size, epoch)
+    if finite.size:
+        writer.add_histogram(tag, finite, epoch)
+
+
 def do_log_figures(
     writer: SummaryWriter | None,
     img_log_dir: Path,
     epoch: int,
-    figures: list[mpl.figure.Figure],
+    figures: list[Figure],
     freq: str,
     preamble: str = '',
     period: str = 'validation',
@@ -317,7 +330,7 @@ def do_log_figures(
 ):
     if writer is not None:
         writer.add_figure(
-            f'{period}/timeseries/{freq}', figures, global_step=epoch
+            f'{period}/timeseries/{freq}/{suffix}' if suffix else f'{period}/timeseries/{freq}', figures, global_step=epoch
         )
 
     for figure in figures:

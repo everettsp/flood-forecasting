@@ -214,7 +214,7 @@ class CMAL(BaseHead):
         b = (
             self._softplus(b_latent) + self._eps
         )  # scale > 0 (softplus was working good in tests)
-        t = (1 - self._eps) * torch.sigmoid(t_latent) + self._eps  # 0 > tau > 1
+        t = torch.sigmoid(t_latent.float()).clamp(self._eps, 1 - self._eps)
         p = (1 - self._eps) * torch.softmax(
             p_latent, dim=-1
         ) + self._eps  # sum(pi) = 1 & pi > 0

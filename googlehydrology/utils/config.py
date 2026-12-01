@@ -383,6 +383,18 @@ class Config(object):
                 raise ValueError(f'Invalid logging_level: {level}')
 
     @property
+    def cuda_mixed_precision(self) -> bool:
+        return self._cfg.get('cuda_mixed_precision', True)
+
+    @property
+    def early_stopping_min_epochs(self) -> int:
+        return self._cfg.get('early_stopping_min_epochs', 0)
+
+    @property
+    def early_stopping_patience(self) -> int:
+        return self._cfg.get('early_stopping_patience', 0)
+
+    @property
     def allow_subsequent_nan_losses(self) -> int:
         return self._cfg.get('allow_subsequent_nan_losses', 0)
 

@@ -64,7 +64,7 @@ def _calc_types(
     for feature in dataset.data_vars:
         a_type = types[feature].lower()  # Get stat type like 'mean' for feature
         if a_type == 'none':
-            yield xr.DataArray(none_value, name=feature)
+            yield xr.DataArray(none_value, name=feature).astype(dataset[feature].dtype)
         else:
             try:
                 yield stats[a_type][feature]
@@ -183,13 +183,21 @@ class Scaler:
         _assert_computed(self.scaler)
 
         os.makedirs(self.scaler_dir, exist_ok=True)
-        scaler_file = self.scaler_dir / SCALER_FILE_NAME
-        self.scaler.to_zarr(scaler_file, mode='w')
+        # A single file avoids concurrent per-variable Zarr renames on Windows.
+        if os.name == 'nt':
+            scaler_file = self.scaler_dir / LEGACY_SCALER_FILE_NAME
+            temporary = scaler_file.with_suffix('.nc.tmp')
+            self.scaler.to_netcdf(temporary, engine='scipy')
+            temporary.replace(scaler_file)
+        else:
+            scaler_file = self.scaler_dir / SCALER_FILE_NAME
+            self.scaler.to_zarr(scaler_file, mode='w')
 
     def check_zero_scale(self):
         _assert_computed(self.scaler)
 
-        scales_to_check = self.scaler.sel(parameter=['scale', 'std'])
+        # The applied scale can be valid even when a feature has zero variance.
+        scales_to_check = self.scaler.sel(parameter=['scale'])
         is_zero = (scales_to_check == 0).any('parameter').to_dataarray()
         features = is_zero['variable'][is_zero]
         if any(features):
